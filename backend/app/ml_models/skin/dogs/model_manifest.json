@@ -1,0 +1,18 @@
+{
+  "task": "skin",
+  "species": "dog",
+  "class_names": [
+    "Bacterial_dermatosis",
+    "Demodicosis",
+    "Dermatitis",
+    "Fungal_infections",
+    "Healthy",
+    "Hypersensitivity&Allergic_dermatitis",
+    "Ringworm"
+  ],
+  "trained_at": "2026-08-02T13:44:09",
+  "best_val_acc": 86.82114409847937,
+  "source_data_root": "D:\\My Staff\\Test\\Images",
+  "training_script": "training.py",
+  "image_size": 224
+}

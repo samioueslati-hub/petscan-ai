@@ -1,0 +1,355 @@
+===== FILE: app\api\v1\routes\predictions.py =====
+import json
+from uuid import UUID
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from sqlalchemy import desc, select
+from sqlalchemy.orm import Session
+
+from app.api.deps import get_current_user
+from app.db.session import get_db
+from app.models.prediction import Prediction
+from app.models.user import User
+from app.schemas.common import BodyArea, Species
+from app.schemas.prediction import PredictionHistoryItem, PredictionResponse, SymptomInput
+from app.services.prediction_service import PredictionService
+
+router = APIRouter()
+
+
+def parse_optional_pet_id(value: str | None) -> UUID | None:
+    if value is None or not value.strip():
+        return None
+    try:
+        return UUID(value)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="pet_id must be a valid UUID or left blank") from exc
+
+
+def parse_symptoms_json(value: str | None) -> list[SymptomInput]:
+    if value is None or not value.strip():
+        return []
+    try:
+        raw_symptoms = json.loads(value)
+        if not isinstance(raw_symptoms, list):
+            raise ValueError("symptoms_json must be a JSON list")
+        return [SymptomInput(**item) for item in raw_symptoms]
+    except (json.JSONDecodeError, TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail="Invalid symptoms_json") from exc
+
+
+@router.post("/screen", response_model=PredictionResponse)
+async def screen_pet_health(
+    species: Species = Form(...),
+    body_area: BodyArea = Form(...),
+    symptoms_json: str | None = Form(default=None),
+    pet_id: str | None = Form(default=None),
+    image: UploadFile = File(...),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> PredictionResponse:
+    symptoms = parse_symptoms_json(symptoms_json)
+    normalized_pet_id = parse_optional_pet_id(pet_id)
+
+    service = PredictionService(db)
+    try:
+        return await service.create_prediction(current_user, image, species, body_area, symptoms, normalized_pet_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/history", response_model=list[PredictionHistoryItem])
+def prediction_history(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> list[Prediction]:
+    stmt = select(Prediction).where(Prediction.user_id == current_user.id).order_by(desc(Prediction.created_at)).limit(50)
+    return list(db.scalars(stmt))
+
+
+===== FILE: app\models\uploaded_image.py =====
+from datetime import datetime
+from uuid import UUID as PyUUID, uuid4
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, Numeric, String, Text, Uuid
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.db.base import Base
+
+class UploadedImage(Base):
+    __tablename__ = "uploaded_images"
+
+    id: Mapped[PyUUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    user_id: Mapped[PyUUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("users.id"), nullable=False)
+    storage_key: Mapped[str] = mapped_column(String(512), nullable=False)
+    original_filename: Mapped[str | None] = mapped_column(String(255))
+    content_type: Mapped[str] = mapped_column(String(120), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    width: Mapped[int | None] = mapped_column(Integer)
+    height: Mapped[int | None] = mapped_column(Integer)
+    quality_score: Mapped[float | None] = mapped_column(Numeric(5, 4))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
+
+    predictions = relationship("Prediction", back_populates="image")
+
+
+===== FILE: app\models\prediction.py =====
+from datetime import datetime
+from uuid import UUID as PyUUID, uuid4
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, Numeric, String, Text, Uuid
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.db.base import Base
+
+class Prediction(Base):
+    __tablename__ = "predictions"
+
+    id: Mapped[PyUUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    user_id: Mapped[PyUUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("users.id"), nullable=False)
+    pet_id: Mapped[PyUUID | None] = mapped_column(Uuid(as_uuid=True), ForeignKey("pets.id"))
+    image_id: Mapped[PyUUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("uploaded_images.id"), nullable=False)
+    selected_species: Mapped[str] = mapped_column(String(16), nullable=False)
+    selected_body_area: Mapped[str] = mapped_column(String(16), nullable=False)
+    predicted_label: Mapped[str | None] = mapped_column(String(80))
+    confidence: Mapped[float | None] = mapped_column(Numeric(5, 4))
+    urgency: Mapped[str] = mapped_column(String(16), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False)
+    refusal_reason: Mapped[str | None] = mapped_column(Text)
+    recommendation: Mapped[str] = mapped_column(Text, nullable=False)
+    model_version: Mapped[str] = mapped_column(String(120), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
+
+    user = relationship("User", back_populates="predictions")
+    pet = relationship("Pet", back_populates="predictions")
+    image = relationship("UploadedImage", back_populates="predictions")
+    symptoms = relationship("Symptom", back_populates="prediction", cascade="all, delete-orphan")
+
+
+===== FILE: app\schemas\prediction.py =====
+from datetime import datetime
+from uuid import UUID
+from pydantic import BaseModel
+
+from app.schemas.common import BodyArea, PredictionStatus, Species, Urgency
+
+
+class SymptomInput(BaseModel):
+    key: str
+    value: str
+
+
+class PredictionResponse(BaseModel):
+    id: UUID
+    status: PredictionStatus
+    selected_species: Species
+    selected_body_area: BodyArea
+    predicted_label: str | None
+    confidence: float | None
+    urgency: Urgency
+    screening_message: str
+    recommendation: str
+    refusal_reason: str | None
+    model_version: str
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class PredictionHistoryItem(BaseModel):
+    id: UUID
+    selected_species: Species
+    selected_body_area: BodyArea
+    predicted_label: str | None
+    confidence: float | None
+    urgency: Urgency
+    status: PredictionStatus
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+===== FILE: app\services\prediction_service.py =====
+from uuid import UUID
+from fastapi import UploadFile
+from sqlalchemy.orm import Session
+
+from app.models.pet import Pet
+from app.models.prediction import Prediction
+from app.models.symptom import Symptom
+from app.models.uploaded_image import UploadedImage
+from app.models.user import User
+from app.schemas.common import BodyArea, PredictionStatus, Species, Urgency
+from app.schemas.prediction import PredictionResponse, SymptomInput
+from app.services.ai_service import AIService
+from app.services.image_quality_service import ImageQualityService
+from app.services.recommendation_service import RecommendationService
+from app.services.storage_service import StorageService
+
+
+class PredictionService:
+    def __init__(self, db: Session) -> None:
+        self.db = db
+        self.image_quality = ImageQualityService()
+        self.storage = StorageService()
+        self.ai = AIService()
+        self.recommendations = RecommendationService()
+
+    async def create_prediction(
+        self,
+        user: User,
+        image: UploadFile,
+        selected_species: Species,
+        selected_body_area: BodyArea,
+        symptoms: list[SymptomInput],
+        pet_id: UUID | None,
+    ) -> PredictionResponse:
+        if pet_id is not None:
+            pet = self.db.get(Pet, pet_id)
+            if pet is None or pet.owner_id != user.id:
+                raise ValueError("Invalid pet_id")
+
+        image_bytes = await image.read()
+        quality = self.image_quality.inspect(image_bytes)
+        storage_key = self.storage.save_image(image_bytes, str(user.id), image.filename, image.content_type or "application/octet-stream")
+
+        uploaded = UploadedImage(
+            user_id=user.id,
+            storage_key=storage_key,
+            original_filename=image.filename,
+            content_type=image.content_type or "application/octet-stream",
+            size_bytes=len(image_bytes),
+            width=quality.width,
+            height=quality.height,
+            quality_score=quality.quality_score,
+        )
+        self.db.add(uploaded)
+        self.db.flush()
+
+        refusal_reason = None
+        ai_result = None
+        status = PredictionStatus.completed
+        if not quality.accepted:
+            status = PredictionStatus.refused
+            refusal_reason = quality.reason
+            urgency = self.recommendations.assess_urgency(selected_body_area, None, symptoms)
+        else:
+            ai_result = self.ai.predict(image_bytes, selected_species, selected_body_area, symptoms)
+            urgency = self.recommendations.assess_urgency(selected_body_area, ai_result.label, symptoms)
+            if ai_result.uncertain:
+                status = PredictionStatus.refused
+                refusal_reason = "Prediction confidence is below the safety threshold."
+
+        refused = status == PredictionStatus.refused
+        label = ai_result.label if ai_result else None
+        confidence = ai_result.confidence if ai_result else None
+        model_version = ai_result.model_version if ai_result else "quality-gate-v0.1"
+        if refused and urgency == Urgency.low:
+            urgency = Urgency.moderate
+
+        recommendation = self.recommendations.recommendation_for(urgency, refused)
+        prediction = Prediction(
+            user_id=user.id,
+            pet_id=pet_id,
+            image_id=uploaded.id,
+            selected_species=selected_species.value,
+            selected_body_area=selected_body_area.value,
+            predicted_label=None if refused else label,
+            confidence=confidence,
+            urgency=urgency.value,
+            status=status.value,
+            refusal_reason=refusal_reason,
+            recommendation=recommendation,
+            model_version=model_version,
+        )
+        self.db.add(prediction)
+        self.db.flush()
+
+        for symptom in symptoms:
+            self.db.add(Symptom(prediction_id=prediction.id, key=symptom.key, value=symptom.value))
+
+        self.db.commit()
+        self.db.refresh(prediction)
+
+        return PredictionResponse(
+            id=prediction.id,
+            status=status,
+            selected_species=selected_species,
+            selected_body_area=selected_body_area,
+            predicted_label=prediction.predicted_label,
+            confidence=float(confidence) if confidence is not None else None,
+            urgency=urgency,
+            screening_message=self.recommendations.message_for(prediction.predicted_label, selected_body_area, refused),
+            recommendation=recommendation,
+            refusal_reason=refusal_reason,
+            model_version=model_version,
+            created_at=prediction.created_at,
+        )
+
+
+===== FILE: app\services\storage_service.py =====
+from datetime import datetime, timezone
+from pathlib import Path
+from uuid import uuid4
+import boto3
+
+from app.core.config import settings
+
+
+class StorageService:
+    def build_object_key(self, user_id: str, original_filename: str | None) -> str:
+        suffix = Path(original_filename or "upload.jpg").suffix.lower() or ".jpg"
+        date_path = datetime.now(timezone.utc).strftime("%Y/%m/%d")
+        return f"uploads/{user_id}/{date_path}/{uuid4()}{suffix}"
+
+    def save_image(self, image_bytes: bytes, user_id: str, original_filename: str | None, content_type: str) -> str:
+        key = self.build_object_key(user_id, original_filename)
+        if settings.storage_backend == "s3":
+            client = boto3.client(
+                "s3",
+                endpoint_url=settings.s3_endpoint_url,
+                aws_access_key_id=settings.s3_access_key_id,
+                aws_secret_access_key=settings.s3_secret_access_key,
+            )
+            client.put_object(Bucket=settings.s3_bucket, Key=key, Body=image_bytes, ContentType=content_type)
+            return f"s3://{settings.s3_bucket}/{key}"
+
+        path = Path(settings.local_storage_path) / key
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(image_bytes)
+        return str(path)
+
+
+===== FILE: app\services\image_quality_service.py =====
+from dataclasses import dataclass
+from io import BytesIO
+from PIL import Image, ImageFilter, ImageStat, UnidentifiedImageError
+
+from app.core.config import settings
+
+
+@dataclass(frozen=True)
+class ImageQualityResult:
+    accepted: bool
+    reason: str | None
+    width: int | None
+    height: int | None
+    quality_score: float
+
+
+class ImageQualityService:
+    def inspect(self, image_bytes: bytes) -> ImageQualityResult:
+        try:
+            with Image.open(BytesIO(image_bytes)) as img:
+                width, height = img.size
+                if width < settings.min_image_width or height < settings.min_image_height:
+                    return ImageQualityResult(False, "Image is too small for reliable screening.", width, height, 0.0)
+
+                gray = img.convert("L")
+                contrast = ImageStat.Stat(gray).stddev[0] / 64.0
+                edges = gray.filter(ImageFilter.FIND_EDGES)
+                edge_strength = ImageStat.Stat(edges).mean[0] / 32.0
+                quality_score = max(0.0, min(1.0, (contrast * 0.55) + (edge_strength * 0.45)))
+
+                if quality_score < settings.min_quality_score:
+                    return ImageQualityResult(False, "Image appears blurry, dark, or low-detail.", width, height, quality_score)
+
+                return ImageQualityResult(True, None, width, height, quality_score)
+        except UnidentifiedImageError:
+            return ImageQualityResult(False, "Uploaded file is not a valid image.", None, None, 0.0)
+
+

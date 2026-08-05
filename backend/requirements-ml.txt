@@ -1,0 +1,2 @@
+# Install this file when enabling real local PyTorch inference checkpoints.
+torch==2.7.0

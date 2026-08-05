@@ -1,0 +1,261 @@
+===== FILE: lib\app\app.dart =====
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+
+import '../core/theme/app_theme.dart';
+import '../features/account/presentation/account_screen.dart';
+import '../features/auth/presentation/login_screen.dart';
+import '../features/auth/presentation/register_screen.dart';
+import '../features/history/presentation/history_screen.dart';
+import '../features/screening/presentation/result_screen.dart';
+import '../features/screening/presentation/symptom_form_screen.dart';
+import '../features/screening/presentation/upload_image_screen.dart';
+
+class PetScanApp extends StatelessWidget {
+  const PetScanApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final router = GoRouter(
+      initialLocation: '/login',
+      routes: [
+        GoRoute(path: '/login', builder: (_, __) => const LoginScreen()),
+        GoRoute(path: '/register', builder: (_, __) => const RegisterScreen()),
+        GoRoute(path: '/screen', builder: (_, __) => const UploadImageScreen()),
+        GoRoute(
+            path: '/symptoms', builder: (_, __) => const SymptomFormScreen()),
+        GoRoute(path: '/result', builder: (_, __) => const ResultScreen()),
+        GoRoute(path: '/history', builder: (_, __) => const HistoryScreen()),
+        GoRoute(path: '/account', builder: (_, __) => const AccountScreen()),
+      ],
+    );
+
+    return MaterialApp.router(
+      title: 'PetScan AI',
+      theme: AppTheme.light,
+      routerConfig: router,
+      debugShowCheckedModeBanner: false,
+    );
+  }
+}
+
+
+===== FILE: lib\core\auth\token_store.dart =====
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+
+final tokenStoreProvider = Provider<TokenStore>((_) => TokenStore());
+
+class TokenStore {
+  static const _key = 'petscan_access_token';
+  final FlutterSecureStorage _storage = const FlutterSecureStorage();
+
+  Future<void> saveToken(String token) =>
+      _storage.write(key: _key, value: token);
+  Future<String?> readToken() => _storage.read(key: _key);
+  Future<void> clear() => _storage.delete(key: _key);
+}
+
+
+===== FILE: lib\features\auth\presentation\login_screen.dart =====
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+
+import '../data/auth_api.dart';
+
+class LoginScreen extends ConsumerStatefulWidget {
+  const LoginScreen({super.key});
+
+  @override
+  ConsumerState<LoginScreen> createState() => _LoginScreenState();
+}
+
+class _LoginScreenState extends ConsumerState<LoginScreen> {
+  final email = TextEditingController();
+  final password = TextEditingController();
+  bool loading = false;
+  String? error;
+
+  @override
+  void dispose() {
+    email.dispose();
+    password.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('PetScan AI')),
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                'AI-powered pet health screening assistant',
+                style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 24),
+              TextField(
+                controller: email,
+                keyboardType: TextInputType.emailAddress,
+                decoration: const InputDecoration(labelText: 'Email'),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: password,
+                obscureText: true,
+                decoration: const InputDecoration(labelText: 'Password'),
+              ),
+              if (error != null) ...[
+                const SizedBox(height: 12),
+                Text(error!,
+                    style:
+                        TextStyle(color: Theme.of(context).colorScheme.error)),
+              ],
+              const SizedBox(height: 20),
+              FilledButton(
+                onPressed: loading
+                    ? null
+                    : () async {
+                        setState(() {
+                          loading = true;
+                          error = null;
+                        });
+                        try {
+                          await ref
+                              .read(authApiProvider)
+                              .login(email.text, password.text);
+                          if (context.mounted) context.go('/screen');
+                        } on AuthApiException catch (exception) {
+                          setState(() => error = exception.message);
+                        } finally {
+                          if (mounted) setState(() => loading = false);
+                        }
+                      },
+                child: Text(loading ? 'Signing in...' : 'Sign in'),
+              ),
+              TextButton(
+                  onPressed: () => context.go('/register'),
+                  child: const Text('Create account')),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+
+===== FILE: lib\features\account\presentation\account_screen.dart =====
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+
+import '../../screening/state/screening_flow_state.dart';
+import '../data/account_api.dart';
+import '../models/user_profile.dart';
+
+class AccountScreen extends ConsumerWidget {
+  const AccountScreen({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final profile = ref.watch(userProfileProvider);
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Account')),
+      body: profile.when(
+        data: (user) => _AccountContent(user: user),
+        error: (_, __) =>
+            _AccountError(onRetry: () => ref.invalidate(userProfileProvider)),
+        loading: () => const Center(child: CircularProgressIndicator()),
+      ),
+    );
+  }
+}
+
+class _AccountContent extends ConsumerWidget {
+  const _AccountContent({required this.user});
+
+  final UserProfile user;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final displayName = user.fullName == null || user.fullName!.isEmpty
+        ? 'Pet owner'
+        : user.fullName!;
+
+    return Padding(
+      padding: const EdgeInsets.all(20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(displayName, style: Theme.of(context).textTheme.headlineSmall),
+          const SizedBox(height: 4),
+          Text(user.email, style: Theme.of(context).textTheme.bodyLarge),
+          const SizedBox(height: 24),
+          const ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.health_and_safety_outlined),
+            title: Text('AI-powered pet health screening assistant'),
+            subtitle: Text('PetScan AI does not provide veterinary diagnosis.'),
+          ),
+          const Spacer(),
+          OutlinedButton.icon(
+            onPressed: () async {
+              await ref.read(accountApiProvider).signOut();
+              ref.read(screeningFlowProvider.notifier).reset();
+              ref.invalidate(userProfileProvider);
+              if (context.mounted) {
+                context.go('/login');
+              }
+            },
+            icon: const Icon(Icons.logout),
+            label: const Text('Sign out'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AccountError extends StatelessWidget {
+  const _AccountError({required this.onRetry});
+
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text('Could not load account information.'),
+            const SizedBox(height: 12),
+            FilledButton(onPressed: onRetry, child: const Text('Try again')),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+
+===== FILE: lib\main.dart =====
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import 'app/app.dart';
+
+void main() {
+  runApp(const ProviderScope(child: PetScanApp()));
+}
+
+

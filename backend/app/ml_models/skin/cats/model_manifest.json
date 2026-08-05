@@ -1,0 +1,15 @@
+{
+  "task": "skin",
+  "species": "cat",
+  "class_names": [
+    "Flea_Allergy",
+    "Healthy",
+    "Ringworm",
+    "Scabies"
+  ],
+  "trained_at": "2026-08-01T13:40:02",
+  "best_val_acc": 94.98525073746313,
+  "source_data_root": "D:\\My Staff\\Test\\Images",
+  "training_script": "training.py",
+  "image_size": 224
+}

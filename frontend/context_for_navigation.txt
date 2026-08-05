@@ -1,0 +1,428 @@
+===== FILE: lib\features\screening\presentation\upload_image_screen.dart =====
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+import 'package:image_picker/image_picker.dart';
+
+import '../state/screening_flow_state.dart';
+
+class UploadImageScreen extends ConsumerWidget {
+  const UploadImageScreen({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final screening = ref.watch(screeningFlowProvider);
+    final controller = ref.read(screeningFlowProvider.notifier);
+
+    return Scaffold(
+      appBar: AppBar(
+        actions: [
+          IconButton(
+            tooltip: 'History',
+            onPressed: () => context.go('/history'),
+            icon: const Icon(Icons.history),
+          ),
+          IconButton(
+            tooltip: 'Account',
+            onPressed: () => context.go('/account'),
+            icon: const Icon(Icons.account_circle_outlined),
+          )
+        ],
+        title: const Text('New screening'),
+      ),
+      body: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SegmentedButton<String>(
+              segments: const [
+                ButtonSegment(value: 'cat', label: Text('Cat')),
+                ButtonSegment(value: 'dog', label: Text('Dog')),
+              ],
+              selected: {screening.species},
+              onSelectionChanged: (value) =>
+                  controller.updateSpecies(value.first),
+            ),
+            const SizedBox(height: 12),
+            SegmentedButton<String>(
+              segments: const [
+                ButtonSegment(value: 'skin', label: Text('Skin')),
+                ButtonSegment(value: 'eye', label: Text('Eye')),
+              ],
+              selected: {screening.bodyArea},
+              onSelectionChanged: (value) =>
+                  controller.updateBodyArea(value.first),
+            ),
+            const SizedBox(height: 16),
+            Expanded(
+              child: InkWell(
+                onTap: () async {
+                  final picked = await ImagePicker()
+                      .pickImage(source: ImageSource.gallery, imageQuality: 92);
+                  if (picked != null) {
+                    await controller.setImage(picked);
+                  }
+                },
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    border: Border.all(
+                        color: Theme.of(context).colorScheme.outline),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Center(
+                    child: screening.previewBytes == null
+                        ? const Icon(Icons.add_a_photo, size: 48)
+                        : Image.memory(screening.previewBytes!,
+                            fit: BoxFit.cover),
+                  ),
+                ),
+              ),
+            ),
+            if (screening.fileName != null) ...[
+              const SizedBox(height: 8),
+              Text(screening.fileName!,
+                  maxLines: 1, overflow: TextOverflow.ellipsis),
+            ],
+            const SizedBox(height: 16),
+            FilledButton(
+              onPressed:
+                  screening.hasImage ? () => context.go('/symptoms') : null,
+              child: const Text('Continue'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+
+===== FILE: lib\features\screening\presentation\symptom_form_screen.dart =====
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+
+import '../data/screening_api.dart';
+import '../state/screening_flow_state.dart';
+
+class SymptomFormScreen extends ConsumerStatefulWidget {
+  const SymptomFormScreen({super.key});
+
+  @override
+  ConsumerState<SymptomFormScreen> createState() => _SymptomFormScreenState();
+}
+
+class _SymptomFormScreenState extends ConsumerState<SymptomFormScreen> {
+  final duration = TextEditingController();
+  final signs = TextEditingController();
+  bool pain = false;
+  bool appetiteChange = false;
+  bool loading = false;
+  String? error;
+
+  @override
+  void dispose() {
+    duration.dispose();
+    signs.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final screening = ref.watch(screeningFlowProvider);
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Symptoms')),
+      body: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            TextField(
+                controller: duration,
+                decoration: const InputDecoration(
+                    labelText: 'How long has this been visible?')),
+            const SizedBox(height: 12),
+            TextField(
+                controller: signs,
+                minLines: 3,
+                maxLines: 5,
+                decoration: const InputDecoration(
+                    labelText: 'What signs do you notice?')),
+            SwitchListTile(
+                value: pain,
+                onChanged: (v) => setState(() => pain = v),
+                title: const Text('Pain, scratching, or rubbing')),
+            SwitchListTile(
+                value: appetiteChange,
+                onChanged: (v) => setState(() => appetiteChange = v),
+                title: const Text('Not eating or unusually tired')),
+            if (error != null) ...[
+              const SizedBox(height: 8),
+              Text(error!,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error)),
+            ],
+            const Spacer(),
+            FilledButton(
+              onPressed: loading
+                  ? null
+                  : () async {
+                      if (screening.image == null) {
+                        context.go('/screen');
+                        return;
+                      }
+                      setState(() {
+                        loading = true;
+                        error = null;
+                      });
+                      try {
+                        final symptoms = [
+                          {'key': 'duration', 'value': duration.text.trim()},
+                          {'key': 'visible_signs', 'value': signs.text.trim()},
+                          if (pain)
+                            {
+                              'key': 'discomfort',
+                              'value': 'pain scratching or rubbing'
+                            },
+                          if (appetiteChange)
+                            {
+                              'key': 'risk',
+                              'value': 'not eating or unusually tired'
+                            },
+                        ].where((item) => item['value']!.isNotEmpty).toList();
+
+                        final result =
+                            await ref.read(screeningApiProvider).screen(
+                                  image: screening.image!,
+                                  species: screening.species,
+                                  bodyArea: screening.bodyArea,
+                                  symptoms: symptoms,
+                                );
+                        ref
+                            .read(screeningFlowProvider.notifier)
+                            .setResult(result);
+                        if (context.mounted) context.go('/result');
+                      } catch (_) {
+                        setState(() => error =
+                            'Screening request failed. Check the backend and try again.');
+                      } finally {
+                        if (mounted) setState(() => loading = false);
+                      }
+                    },
+              child: Text(loading ? 'Running screening...' : 'Run screening'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+
+===== FILE: lib\features\screening\presentation\result_screen.dart =====
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+
+import '../state/screening_flow_state.dart';
+
+class ResultScreen extends ConsumerWidget {
+  const ResultScreen({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final result = ref.watch(screeningFlowProvider).result;
+
+    if (result == null) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Screening result')),
+        body: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text('No screening result available.'),
+              const Spacer(),
+              FilledButton(
+                  onPressed: () => context.go('/screen'),
+                  child: const Text('Start screening')),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final confidence = result.confidence == null
+        ? 'Unavailable'
+        : '${(result.confidence! * 100).round()}%';
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Screening result')),
+      body: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(result.screeningMessage,
+                style: Theme.of(context).textTheme.headlineSmall),
+            const SizedBox(height: 8),
+            Text('Confidence: $confidence'),
+            const SizedBox(height: 8),
+            Align(
+                alignment: Alignment.centerLeft,
+                child: Chip(label: Text('Urgency: ${result.urgency}'))),
+            if (result.refusalReason != null) ...[
+              const SizedBox(height: 12),
+              Text(result.refusalReason!),
+            ],
+            const SizedBox(height: 20),
+            Text(result.recommendation),
+            const Spacer(),
+            FilledButton(
+              onPressed: () {
+                ref.read(screeningFlowProvider.notifier).reset();
+                context.go('/screen');
+              },
+              child: const Text('Start another screening'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+
+===== FILE: lib\features\history\presentation\history_screen.dart =====
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+
+import '../data/history_api.dart';
+import '../models/prediction_history_item.dart';
+
+class HistoryScreen extends ConsumerWidget {
+  const HistoryScreen({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final history = ref.watch(predictionHistoryProvider);
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Prediction history'),
+        actions: [
+          IconButton(
+            tooltip: 'Refresh',
+            onPressed: () => ref.invalidate(predictionHistoryProvider),
+            icon: const Icon(Icons.refresh),
+          ),
+          IconButton(
+            tooltip: 'Account',
+            onPressed: () => context.go('/account'),
+            icon: const Icon(Icons.account_circle_outlined),
+          ),
+        ],
+      ),
+      body: history.when(
+        data: (items) {
+          if (items.isEmpty) {
+            return const _EmptyHistory();
+          }
+          return RefreshIndicator(
+            onRefresh: () async =>
+                ref.refresh(predictionHistoryProvider.future),
+            child: ListView.separated(
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: const EdgeInsets.all(16),
+              itemBuilder: (_, index) => _HistoryTile(item: items[index]),
+              separatorBuilder: (_, __) => const Divider(height: 24),
+              itemCount: items.length,
+            ),
+          );
+        },
+        error: (_, __) => _HistoryError(
+            onRetry: () => ref.invalidate(predictionHistoryProvider)),
+        loading: () => const Center(child: CircularProgressIndicator()),
+      ),
+    );
+  }
+}
+
+class _HistoryTile extends StatelessWidget {
+  const _HistoryTile({required this.item});
+
+  final PredictionHistoryItem item;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final urgencyColor = switch (item.urgency) {
+      'high' => colorScheme.error,
+      'moderate' => colorScheme.tertiary,
+      _ => colorScheme.primary,
+    };
+
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      title: Text(item.title, maxLines: 2, overflow: TextOverflow.ellipsis),
+      subtitle: Padding(
+        padding: const EdgeInsets.only(top: 4),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(item.subtitle),
+            const SizedBox(height: 4),
+            Text(item.formattedDate,
+                style: Theme.of(context).textTheme.bodySmall),
+          ],
+        ),
+      ),
+      trailing: Chip(
+        label: Text(item.status),
+        side: BorderSide(color: urgencyColor),
+      ),
+    );
+  }
+}
+
+class _EmptyHistory extends StatelessWidget {
+  const _EmptyHistory();
+
+  @override
+  Widget build(BuildContext context) {
+    return const Center(
+      child: Padding(
+        padding: EdgeInsets.all(24),
+        child: Text('No screenings yet.'),
+      ),
+    );
+  }
+}
+
+class _HistoryError extends StatelessWidget {
+  const _HistoryError({required this.onRetry});
+
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text('Could not load prediction history.'),
+            const SizedBox(height: 12),
+            FilledButton(onPressed: onRetry, child: const Text('Try again')),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+

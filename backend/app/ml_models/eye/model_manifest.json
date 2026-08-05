@@ -1,0 +1,16 @@
+{
+  "task": "eye",
+  "species": "cat",
+  "class_names": [
+    "Blepharitis",
+    "Eyelid Tumor",
+    "Healthy",
+    "Nuclear Sclerosis"
+  ],
+  "trained_at": "2026-08-01T16:02:48",
+  "best_val_acc": 99.06040268456375,
+  "source_data_root": "D:\\My Staff\\Test\\Images\\Cats_eye",
+  "training_script": "train_eye_model.py",
+  "image_size": 224,
+  "crop_to_bbox": false
+}

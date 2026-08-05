@@ -1,0 +1,45 @@
+﻿services:
+  api:
+    build:
+      context: ./backend
+    container_name: petscan-api
+    env_file:
+      - ./backend/.env
+    ports:
+      - "8000:8000"
+    depends_on:
+      - postgres
+      - minio
+    volumes:
+      - ./backend:/app
+      - ./backend/local_storage:/app/local_storage
+    command: sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: petscan-postgres
+    environment:
+      POSTGRES_USER: petscan
+      POSTGRES_PASSWORD: petscan_dev_password
+      POSTGRES_DB: petscan_ai
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+  minio:
+    image: minio/minio:latest
+    container_name: petscan-minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: petscan_minio
+      MINIO_ROOT_PASSWORD: petscan_minio_password
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio_data:/data
+
+volumes:
+  postgres_data:
+  minio_data:
